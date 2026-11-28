@@ -129,6 +129,7 @@ function applyTenantSchema(db: Database.Database): void {
       supplier_order_id TEXT NOT NULL DEFAULT '',
       supplier_status TEXT NOT NULL DEFAULT '',
       credentials_json TEXT NOT NULL DEFAULT '',
+      snk TEXT NOT NULL DEFAULT '',
       delivery_error TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -224,6 +225,7 @@ function applyTenantSchema(db: Database.Database): void {
       ['supplier_order_id', "TEXT NOT NULL DEFAULT ''"],
       ['supplier_status', "TEXT NOT NULL DEFAULT ''"],
       ['credentials_json', "TEXT NOT NULL DEFAULT ''"],
+      ['snk', "TEXT NOT NULL DEFAULT ''"],
       ['delivery_error', "TEXT NOT NULL DEFAULT ''"],
     ];
     for (const [colName, colDef] of missingColumns) {

@@ -768,40 +768,48 @@ export interface XavieraProductOrderResponse {
     id: string;
     productName: string;
     credentials: XavieraCredentialItem[];
+    snk?: string;
     total: number;
   };
   saldo?: number;
   error?: string;
 }
 
-const CREDENTIAL_FIELD_LABELS: Record<string, string> = {
-  email: 'Email',
-  username: 'Username',
-  password: 'Password',
-  pin: 'PIN',
-  profile: 'Profil',
-  code: 'Kode',
-  link: 'Link',
-  note: 'Catatan',
-  info: 'Info',
-};
+function normalizeCredentialUrlScheme(raw: string): string {
+  return raw
+    .trim()
+    .replace(/(^|\s)(https?:\/\/)/gi, (_, prefix: string, proto: string) => `${prefix}${proto.toLowerCase()}`);
+}
 
-function formatCredentialFieldLabel(key: string): string {
-  const lower = key.trim().toLowerCase();
-  if (CREDENTIAL_FIELD_LABELS[lower]) {
-    return CREDENTIAL_FIELD_LABELS[lower];
+function stringifyCredentialValue(val: unknown): string {
+  if (val === undefined || val === null) return '';
+  if (typeof val === 'string') return normalizeCredentialUrlScheme(val);
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  if (Array.isArray(val)) {
+    return val
+      .map((entry) => stringifyCredentialValue(entry))
+      .filter(Boolean)
+      .join(', ');
   }
-  return key.charAt(0).toUpperCase() + key.slice(1);
+  if (typeof val === 'object') {
+    const entries = Object.values(val as Record<string, unknown>)
+      .map((v) => stringifyCredentialValue(v))
+      .filter(Boolean);
+    return entries.join(' | ');
+  }
+  return normalizeCredentialUrlScheme(String(val));
 }
 
 /**
- * Memformat array credentials dari response Xaviera POST /v1/products/order
- * menjadi teks WhatsApp yang rapi serta mengekstrak email & password.
+ * Memformat array/string/objek credentials dari response Xaviera POST /v1/products/order
+ * menjadi nilai langsung tanpa label field:
+ * - Beberapa field terisi dalam 1 item digabung dengan " | "
+ * - Hanya 1 field terisi ditampilkan apa adanya tanpa " | "
+ * - Multi-item dipisah baris baru tanpa header nomor
+ * - Awalan URL Https:// / Http:// dinormalisasi menjadi huruf kecil
  */
 export function formatXavieraCredentials(rawCredentials: unknown): {
   credentialsText: string;
-  accountEmail: string;
-  accountPassword: string;
   normalizedItems: XavieraCredentialItem[];
 } {
   const list = Array.isArray(rawCredentials)
@@ -813,17 +821,15 @@ export function formatXavieraCredentials(rawCredentials: unknown): {
         : [];
 
   const normalizedItems: XavieraCredentialItem[] = [];
-  const emails: string[] = [];
-  const passwords: string[] = [];
-  const blocks: string[] = [];
+  const lines: string[] = [];
 
   for (let i = 0; i < list.length; i++) {
     const item = list[i];
     if (typeof item === 'string') {
-      const cleanStr = item.trim();
+      const cleanStr = normalizeCredentialUrlScheme(item);
       if (!cleanStr) continue;
-      normalizedItems.push({ info: cleanStr });
-      blocks.push(list.length > 1 ? `*Akun #${i + 1}:*\n${cleanStr}` : cleanStr);
+      normalizedItems.push({ rawText: cleanStr });
+      lines.push(cleanStr);
       continue;
     }
 
@@ -831,58 +837,50 @@ export function formatXavieraCredentials(rawCredentials: unknown): {
     const obj = item as Record<string, unknown>;
     normalizedItems.push(obj as XavieraCredentialItem);
 
-    const emailVal =
-      typeof obj.email === 'string' && obj.email.trim()
-        ? obj.email.trim()
-        : typeof obj.username === 'string' && obj.username.trim()
-          ? obj.username.trim()
-          : '';
-    if (emailVal) emails.push(emailVal);
-
-    const passVal =
-      typeof obj.password === 'string' && obj.password.trim() ? obj.password.trim() : '';
-    if (passVal) passwords.push(passVal);
-
-    const orderedKeys = [
+    const priorityKeys = [
       'email',
       'username',
       'password',
       'pin',
       'profile',
       'code',
+      'redeemCode',
+      'voucher',
+      'token',
       'link',
+      'url',
+      'invite',
+      'inviteLink',
+      'invite_link',
       'note',
       'info',
-      ...Object.keys(obj).filter(
-        (k) => !['email', 'username', 'password', 'pin', 'profile', 'code', 'link', 'note', 'info'].includes(k)
-      ),
+      'text',
+      'data',
+      'rawText',
+    ];
+    const prioritySet = new Set(priorityKeys);
+    const orderedKeys = [
+      ...priorityKeys,
+      ...Object.keys(obj).filter((k) => !prioritySet.has(k)),
     ];
 
     const seen = new Set<string>();
-    const lines: string[] = [];
+    const values: string[] = [];
     for (const key of orderedKeys) {
       if (seen.has(key)) continue;
       seen.add(key);
-      const val = obj[key];
-      if (val === undefined || val === null) continue;
-      const strVal = String(val).trim();
+      const strVal = stringifyCredentialValue(obj[key]);
       if (!strVal) continue;
-      lines.push(`• *${formatCredentialFieldLabel(key)}:* ${strVal}`);
+      values.push(strVal);
     }
 
-    if (lines.length > 0) {
-      if (list.length > 1) {
-        blocks.push(`*Akun #${i + 1}:*\n${lines.join('\n')}`);
-      } else {
-        blocks.push(lines.join('\n'));
-      }
+    if (values.length > 0) {
+      lines.push(values.join(' | '));
     }
   }
 
   return {
-    credentialsText: blocks.join('\n\n'),
-    accountEmail: emails.join(', '),
-    accountPassword: passwords.join(', '),
+    credentialsText: lines.join('\n'),
     normalizedItems,
   };
 }
@@ -979,6 +977,7 @@ export async function createXavieraProductOrder(
 
     const orderObj = json.order;
     const { normalizedItems } = formatXavieraCredentials(orderObj.credentials);
+    const snkText = typeof orderObj.snk === 'string' ? orderObj.snk.trim() : '';
 
     return {
       success: true,
@@ -987,6 +986,7 @@ export async function createXavieraProductOrder(
         id: String(orderObj.id || ''),
         productName: String(orderObj.productName || ''),
         credentials: normalizedItems,
+        snk: snkText,
         total: Number(orderObj.total || 0),
       },
       saldo: json.saldo !== undefined ? Number(json.saldo) : undefined,
@@ -1035,6 +1035,7 @@ export async function getXavieraOrderDetail(
       };
     }
     const { normalizedItems } = formatXavieraCredentials(orderObj.credentials);
+    const snkText = typeof orderObj.snk === 'string' ? orderObj.snk.trim() : '';
     return {
       success: true,
       status: res.status,
@@ -1042,6 +1043,7 @@ export async function getXavieraOrderDetail(
         id: String(orderObj.id || cleanId),
         productName: String(orderObj.productName || ''),
         credentials: normalizedItems,
+        snk: snkText,
         total: Number(orderObj.total || 0),
       },
     };

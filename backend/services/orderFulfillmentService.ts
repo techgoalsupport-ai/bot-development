@@ -17,8 +17,7 @@ export interface FulfillmentOutcome {
   status: 'fulfilled' | 'failed' | 'in_progress';
   supplierOrderId?: string;
   credentialsText: string;
-  accountEmail: string;
-  accountPassword: string;
+  snk: string;
   credentials: XavieraCredentialItem[];
   saldoRemaining?: number;
   error?: string;
@@ -40,7 +39,7 @@ export interface OrderFulfillmentDeps {
 }
 
 const CREDENTIAL_PLACEHOLDER_REGEX =
-  /\{(credentials|accountDetails|akun|kredensial|dataAkun|accountEmail|emailAkun|email|accountPassword|passwordAkun|password)\}/i;
+  /\{(credentials|accountDetails|akun|kredensial|dataAkun)\}/i;
 
 /**
  * Mengeksekusi pemesanan produk akun premium ke API Xaviera tepat setelah pembayaran QRIS berstatus paid.
@@ -77,8 +76,7 @@ export async function fulfillXavieraOrderForTransaction(
         status: 'fulfilled',
         supplierOrderId: claimRes.existing.supplierOrderId || '-',
         credentialsText: formatted.credentialsText,
-        accountEmail: formatted.accountEmail,
-        accountPassword: formatted.accountPassword,
+        snk: claimRes.existing.snk || '',
         credentials: formatted.normalizedItems,
         fromCache: true,
       };
@@ -89,8 +87,7 @@ export async function fulfillXavieraOrderForTransaction(
         status: 'in_progress',
         credentialsText:
           '⏳ Pesanan Anda sedang dalam antrean pengiriman sistem. Mohon tunggu beberapa saat.',
-        accountEmail: '-',
-        accountPassword: '-',
+        snk: '',
         credentials: [],
       };
     }
@@ -120,8 +117,7 @@ export async function fulfillXavieraOrderForTransaction(
     return {
       status: 'failed',
       credentialsText: `⚠️ Pengiriman akun otomatis terkendala (${errMsg}). Silakan hubungi admin dengan Order ID #${params.orderId}.`,
-      accountEmail: '-',
-      accountPassword: '-',
+      snk: '',
       credentials: [],
       error: errMsg,
     };
@@ -148,8 +144,7 @@ export async function fulfillXavieraOrderForTransaction(
     return {
       status: 'failed',
       credentialsText: `⚠️ Pengiriman akun otomatis terkendala (${errMsg}). Silakan hubungi admin dengan menyertakan Order ID #${params.orderId}.`,
-      accountEmail: '-',
-      accountPassword: '-',
+      snk: '',
       credentials: [],
       error: errMsg,
     };
@@ -157,11 +152,13 @@ export async function fulfillXavieraOrderForTransaction(
 
   const formatted = formatXavieraCredentials(orderRes.order.credentials);
   const supplierOrderId = orderRes.order.id || '-';
+  const snkText = (orderRes.order.snk || '').trim();
 
   completeFn(params.orderId, {
     supplierOrderId,
     supplierStatus: 'fulfilled',
     credentials: formatted.normalizedItems,
+    snk: snkText,
   });
 
   params.addLog?.(
@@ -177,8 +174,7 @@ export async function fulfillXavieraOrderForTransaction(
     credentialsText:
       formatted.credentialsText ||
       `Order berhasil diproses (ID Supplier: ${supplierOrderId}). Hubungi admin bila detail akun belum tampil.`,
-    accountEmail: formatted.accountEmail || '-',
-    accountPassword: formatted.accountPassword || '-',
+    snk: snkText,
     credentials: formatted.normalizedItems,
     saldoRemaining: orderRes.saldo,
   };

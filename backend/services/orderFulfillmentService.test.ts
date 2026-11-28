@@ -35,27 +35,44 @@ function buildConfig(overrides: Partial<CommandsConfig> = {}): CommandsConfig {
   };
 }
 
-test('formatXavieraCredentials formats single, multi-account, and extra fields cleanly', () => {
-  const single = formatXavieraCredentials([
+test('formatXavieraCredentials formats pipe-separated fields, single-field links, lowercase https, and multi-item lines', () => {
+  const pair = formatXavieraCredentials([
+    { email: 'contohemail@gmail.com', password: 'Admin123' },
+  ]);
+  assert.equal(pair.credentialsText, 'contohemail@gmail.com | Admin123');
+
+  const withExtra = formatXavieraCredentials([
     { email: 'buyer@example.com', password: 'rahasia123', pin: '4545' },
   ]);
-  assert.equal(single.accountEmail, 'buyer@example.com');
-  assert.equal(single.accountPassword, 'rahasia123');
-  assert.match(single.credentialsText, /• \*Email:\* buyer@example\.com/);
-  assert.match(single.credentialsText, /• \*Password:\* rahasia123/);
-  assert.match(single.credentialsText, /• \*PIN:\* 4545/);
+  assert.equal(withExtra.credentialsText, 'buyer@example.com | rahasia123 | 4545');
+
+  const singleFieldUrl = formatXavieraCredentials([
+    { email: 'Https://www.canva.com/brand/join?token=AbC123', password: '' },
+  ]);
+  assert.equal(singleFieldUrl.credentialsText, 'https://www.canva.com/brand/join?token=AbC123');
+
+  const linkWithNote = formatXavieraCredentials([
+    {
+      email: 'Https://www.canva.com/brand/join?token=EvwbRrqdCpWujkn39fzxyg&invitationDestinationType=group',
+      password: 'lapor ke admin wa',
+    },
+  ]);
+  assert.equal(
+    linkWithNote.credentialsText,
+    'https://www.canva.com/brand/join?token=EvwbRrqdCpWujkn39fzxyg&invitationDestinationType=group | lapor ke admin wa'
+  );
+
+  const plainString = formatXavieraCredentials('Http://example.com/claim/XYZ');
+  assert.equal(plainString.credentialsText, 'http://example.com/claim/XYZ');
 
   const multi = formatXavieraCredentials([
     { email: 'a@test.com', password: 'p1' },
     { email: 'b@test.com', password: 'p2' },
   ]);
-  assert.equal(multi.accountEmail, 'a@test.com, b@test.com');
-  assert.equal(multi.accountPassword, 'p1, p2');
-  assert.match(multi.credentialsText, /\*Akun #1:\*/);
-  assert.match(multi.credentialsText, /\*Akun #2:\*/);
+  assert.equal(multi.credentialsText, 'a@test.com | p1\nb@test.com | p2');
 });
 
-test('fulfillXavieraOrderForTransaction sends POST order and persists credentials', async () => {
+test('fulfillXavieraOrderForTransaction sends POST order and persists credentials and snk', async () => {
   const calls: Array<{ productId: string; variantId?: string; qty?: number }> = [];
   const completed: any[] = [];
 
@@ -79,6 +96,7 @@ test('fulfillXavieraOrderForTransaction sends POST order and persists credential
             id: 'o_9f8e7d6c',
             productName: 'Viu 1 Bulan',
             credentials: [{ email: 'viu@example.com', password: 'pass123' }],
+            snk: 'Garansi full 30 hari, dilarang ganti password.',
             total: 1000,
           },
           saldo: 99000,
@@ -91,12 +109,12 @@ test('fulfillXavieraOrderForTransaction sends POST order and persists credential
   assert.deepEqual(calls[0], { productId: 'p_viu', variantId: 'vr_viu1b', qty: 1 });
   assert.equal(outcome.status, 'fulfilled');
   assert.equal(outcome.supplierOrderId, 'o_9f8e7d6c');
-  assert.equal(outcome.accountEmail, 'viu@example.com');
-  assert.equal(outcome.accountPassword, 'pass123');
-  assert.match(outcome.credentialsText, /viu@example\.com/);
+  assert.equal(outcome.credentialsText, 'viu@example.com | pass123');
+  assert.equal(outcome.snk, 'Garansi full 30 hari, dilarang ganti password.');
   assert.equal(completed.length, 1);
   assert.equal(completed[0].result.supplierStatus, 'fulfilled');
   assert.equal(completed[0].result.supplierOrderId, 'o_9f8e7d6c');
+  assert.equal(completed[0].result.snk, 'Garansi full 30 hari, dilarang ganti password.');
 });
 
 test('fulfillXavieraOrderForTransaction is idempotent when already fulfilled', async () => {
@@ -131,6 +149,7 @@ test('fulfillXavieraOrderForTransaction is idempotent when already fulfilled', a
           supplierOrderId: 'o_cached_1',
           supplierStatus: 'fulfilled',
           credentialsJson: JSON.stringify([{ email: 'cached@test.com', password: 'secret' }]),
+          snk: 'S&K tersimpan',
           createdAt: '',
           updatedAt: '',
         },
@@ -146,8 +165,8 @@ test('fulfillXavieraOrderForTransaction is idempotent when already fulfilled', a
   assert.equal(outcome.status, 'fulfilled');
   assert.equal(outcome.fromCache, true);
   assert.equal(outcome.supplierOrderId, 'o_cached_1');
-  assert.equal(outcome.accountEmail, 'cached@test.com');
-  assert.equal(outcome.accountPassword, 'secret');
+  assert.equal(outcome.credentialsText, 'cached@test.com | secret');
+  assert.equal(outcome.snk, 'S&K tersimpan');
 });
 
 test('fulfillXavieraOrderForTransaction records failure cleanly and builds fallback message', async () => {
@@ -173,12 +192,13 @@ test('fulfillXavieraOrderForTransaction records failure cleanly and builds fallb
 
   assert.equal(outcome.status, 'failed');
   assert.equal(outcome.error, 'Saldo tidak cukup. Butuh Rp 25.000.');
+  assert.equal(outcome.snk, '');
   assert.match(outcome.credentialsText, /ORD-TEST-003/);
   assert.equal(completed[0].result.supplierStatus, 'failed');
   assert.equal(completed[0].result.deliveryError, 'Saldo tidak cukup. Butuh Rp 25.000.');
 });
 
-test('resolvePlaceholders and buildPaymentSuccessDmMessage handle credential tokens and legacy fallback', () => {
+test('resolvePlaceholders and buildPaymentSuccessDmMessage handle credentials, empty/non-empty snk, and legacy fallback', () => {
   const cfg = buildConfig();
   const ctx = {
     name: 'Netflix',
@@ -186,37 +206,39 @@ test('resolvePlaceholders and buildPaymentSuccessDmMessage handle credential tok
     orderId: 'ORD-100',
     total: 25100,
     customerName: 'Budi',
-    credentials: '• *Email:* budi@netflix.test\n• *Password:* pass123',
-    accountEmail: 'budi@netflix.test',
-    accountPassword: 'pass123',
+    credentials: 'budi@netflix.test | pass123',
+    snk: 'Jangan ubah email atau password',
     supplierOrderId: 'o_abc123',
     supplierStatus: 'fulfilled',
   };
 
   const withTokens = resolvePlaceholders(
-    'Halo {customerName}, bayar Rp {totalPrice}. Email: {accountEmail} | Pass: {accountPassword} | ID: {supplierOrderId}\n{credentials}',
+    'Halo {customerName}, bayar Rp {totalPrice}. ID: {supplierOrderId}\n{credentials}\nS&K: {snk}',
     cfg,
     ctx
   );
   assert.equal(
     withTokens,
-    'Halo Budi, bayar Rp 25.100. Email: budi@netflix.test | Pass: pass123 | ID: o_abc123\n• *Email:* budi@netflix.test\n• *Password:* pass123'
+    'Halo Budi, bayar Rp 25.100. ID: o_abc123\nbudi@netflix.test | pass123\nS&K: Jangan ubah email atau password'
   );
+
+  // Empty snk renders as empty string ""
+  const withEmptySnk = resolvePlaceholders('{credentials}\n{snk}', cfg, { ...ctx, snk: '' });
+  assert.equal(withEmptySnk, 'budi@netflix.test | pass123\n');
 
   const fulfillment = {
     status: 'fulfilled' as const,
     supplierOrderId: 'o_abc123',
     credentialsText: ctx.credentials,
-    accountEmail: ctx.accountEmail,
-    accountPassword: ctx.accountPassword,
-    credentials: [{ email: ctx.accountEmail, password: ctx.accountPassword }],
+    snk: ctx.snk,
+    credentials: [{ email: 'budi@netflix.test', password: 'pass123' }],
   };
 
-  // Template with {credentials} should NOT duplicate block
+  // Template with {credentials} should NOT duplicate block and should NOT auto-append snk if {snk} omitted
   const explicitMsg = buildPaymentSuccessDmMessage('Akun:\n{credentials}', cfg, ctx, fulfillment);
-  assert.equal(explicitMsg, 'Akun:\n• *Email:* budi@netflix.test\n• *Password:* pass123');
+  assert.equal(explicitMsg, 'Akun:\nbudi@netflix.test | pass123');
 
-  // Legacy template without credential placeholder MUST auto-append block
+  // Legacy template without {credentials} MUST auto-append credential block, without auto-appending snk
   const legacyMsg = buildPaymentSuccessDmMessage(
     'Pembayaran order #{orderId} lunas!',
     cfg,
@@ -225,10 +247,11 @@ test('resolvePlaceholders and buildPaymentSuccessDmMessage handle credential tok
   );
   assert.match(legacyMsg, /^Pembayaran order #ORD-100 lunas!/);
   assert.match(legacyMsg, /Detail Akun \/ Kredensial Anda/);
-  assert.match(legacyMsg, /budi@netflix\.test/);
+  assert.match(legacyMsg, /budi@netflix\.test \| pass123/);
+  assert.doesNotMatch(legacyMsg, /Jangan ubah email/);
 });
 
-test('SQLite atomic claimTransactionFulfillment prevents concurrent double-claim', async (t) => {
+test('SQLite atomic claimTransactionFulfillment prevents concurrent double-claim and stores snk', async (t) => {
   const tempTenant = `t_test_fulfill_${Date.now()}`;
   t.after(() => {
     try {
@@ -270,6 +293,7 @@ test('SQLite atomic claimTransactionFulfillment prevents concurrent double-claim
       supplierOrderId: 'o_xav_77',
       supplierStatus: 'fulfilled',
       credentials: [{ email: 'siti@viu.test', password: 'abc' }],
+      snk: 'Wajib login di 1 device',
     });
 
     const third = claimTransactionFulfillment('ORD-SQL-1');
@@ -278,5 +302,6 @@ test('SQLite atomic claimTransactionFulfillment prevents concurrent double-claim
     const saved = getTransactionByOrderId('ORD-SQL-1');
     assert.equal(saved?.supplierOrderId, 'o_xav_77');
     assert.equal(saved?.supplierStatus, 'fulfilled');
+    assert.equal(saved?.snk, 'Wajib login di 1 device');
   });
 });

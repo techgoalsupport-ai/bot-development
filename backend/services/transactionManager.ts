@@ -26,6 +26,7 @@ export interface TransactionRecord {
   supplierOrderId?: string;
   supplierStatus?: '' | 'processing' | 'fulfilled' | 'failed';
   credentialsJson?: string;
+  snk?: string;
   deliveryError?: string;
   createdAt: string;
   updatedAt: string;
@@ -70,6 +71,7 @@ interface DbTransactionRow {
   supplier_order_id?: string | null;
   supplier_status?: string | null;
   credentials_json?: string | null;
+  snk?: string | null;
   delivery_error?: string | null;
   created_at: string;
   updated_at: string;
@@ -146,6 +148,7 @@ function mapRowToRecord(row: DbTransactionRow): TransactionRecord {
     supplierOrderId: (row.supplier_order_id || '').trim(),
     supplierStatus: ((row.supplier_status || '').trim() as any) || '',
     credentialsJson: row.credentials_json || '',
+    snk: row.snk || '',
     deliveryError: row.delivery_error || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -720,6 +723,7 @@ export function completeTransactionFulfillment(
     supplierOrderId?: string;
     supplierStatus: 'fulfilled' | 'failed';
     credentials?: unknown[];
+    snk?: string;
     deliveryError?: string;
   }
 ): void {
@@ -732,6 +736,7 @@ export function completeTransactionFulfillment(
        SET supplier_order_id = ?,
            supplier_status = ?,
            credentials_json = ?,
+           snk = ?,
            delivery_error = ?,
            updated_at = ?
        WHERE order_id = ? OR id = ?`
@@ -739,6 +744,7 @@ export function completeTransactionFulfillment(
       (result.supplierOrderId || '').trim(),
       result.supplierStatus,
       credentialsJson,
+      (result.snk || '').trim(),
       (result.deliveryError || '').trim(),
       now,
       orderId,

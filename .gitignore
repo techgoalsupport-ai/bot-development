@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-admin/
 frontend/dist/
+/public/
 
 .env
 .env.*

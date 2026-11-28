@@ -30,8 +30,7 @@ export interface VariantPlaceholderContext {
   targetName?: string;
   groupName?: string;
   credentials?: string;
-  accountEmail?: string;
-  accountPassword?: string;
+  snk?: string;
   supplierOrderId?: string;
   supplierStatus?: string;
   supplierError?: string;
@@ -272,24 +271,15 @@ export function resolvePlaceholders(
       res = res.replace(/\{groupName\}|\{namaGrup\}/gi, variant.groupName);
     }
 
-    // 6. Placeholder Kredensial Akun & Status Order Supplier Xaviera
+    // 6. Placeholder Kredensial Akun, S&K Produk, & Status Order Supplier Xaviera
     if (variant.credentials !== undefined) {
       res = res.replace(
         /\{credentials\}|\{accountDetails\}|\{akun\}|\{kredensial\}|\{dataAkun\}/gi,
         variant.credentials,
       );
     }
-    if (variant.accountEmail !== undefined) {
-      res = res.replace(
-        /\{accountEmail\}|\{emailAkun\}|\{email\}/gi,
-        variant.accountEmail,
-      );
-    }
-    if (variant.accountPassword !== undefined) {
-      res = res.replace(
-        /\{accountPassword\}|\{passwordAkun\}|\{password\}/gi,
-        variant.accountPassword,
-      );
+    if (variant.snk !== undefined) {
+      res = res.replace(/\{snk\}/gi, variant.snk);
     }
     if (variant.supplierOrderId !== undefined) {
       res = res.replace(

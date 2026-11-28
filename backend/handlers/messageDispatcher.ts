@@ -411,8 +411,7 @@ export async function executeLunasQrisInvoice(
             paymentUrl: trxData.payment_url || "",
             expiryDate: paidTimeWib,
             credentials: fulfillment.credentialsText,
-            accountEmail: fulfillment.accountEmail,
-            accountPassword: fulfillment.accountPassword,
+            snk: fulfillment.snk || "",
             supplierOrderId: fulfillment.supplierOrderId || "-",
             supplierStatus: fulfillment.status,
             supplierError: fulfillment.error || "",
@@ -449,8 +448,7 @@ export async function executeLunasQrisInvoice(
               const groupSafeCtx = {
                 ...paidCtx,
                 credentials: "",
-                accountEmail: "",
-                accountPassword: "",
+                snk: "",
               };
               const grpPaidTpl =
                 config.paymentSuccessGroupText ||

@@ -1293,7 +1293,7 @@ export const TabCommand: React.FC<TabCommandProps> = ({
               onChangeText={setPaymentSuccessDmText}
               textRows={6}
               textPlaceholder="Tulis format pesan pembayaran lunas DM di sini..."
-              variableTags={['{customerName}', '{customerNumber}', '{orderId}', '{produkName}', '{varian}', '{totalPrice}', '{paymentExpiry}', '{credentials}', '{accountEmail}', '{accountPassword}', '{supplierOrderId}', '{storeName}']}
+              variableTags={['{customerName}', '{customerNumber}', '{orderId}', '{produkName}', '{varian}', '{totalPrice}', '{paymentExpiry}', '{credentials}', '{snk}', '{supplierOrderId}', '{storeName}']}
               onInsertVariable={(ph) => insertTag(ph, paymentSuccessDmText, setPaymentSuccessDmText)}
               footerLabel="Teks Footer DM Lunas"
               footerValue={paymentSuccessDmFooter}
