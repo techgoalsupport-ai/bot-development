@@ -152,3 +152,138 @@ test('autoReconnectSavedBots reconnects eligible active tenants and skips manual
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('BotManager handleConnectionUpdate auto-reconnects on 428/408/515 with dedup & backoff, resets on open, and stops on 401/440/manual stop', async () => {
+  const prevCwd = process.cwd();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wanzt-runtime-reconnect-test-'));
+  process.chdir(tmpDir);
+
+  try {
+    initMasterDatabase();
+    const tenant = TenantManager.createTenant({
+      tenant_id: 't_runtime_428',
+      store_name: 'Toko Runtime 428',
+      owner_name: 'Owner 428',
+      owner_phone: '628111111199',
+      username: 'runtime_428_user',
+      password: 'Password428!',
+      duration_days: 30,
+    });
+
+    const bot = new BotManager(tenant.tenant_id);
+    writeRegisteredCreds(bot.sessionDir, '628123459999', true);
+    setBotSetting(tenant.tenant_id, 'bot_auto_reconnect', '1');
+
+    let reconnectCalls = 0;
+    const fakeSock = { user: { id: '628123459999@s.whatsapp.net', name: 'Bot 428' } };
+    bot.sock = fakeSock;
+    bot.sock.end = async () => {};
+    bot.sock.ev = { removeAllListeners: () => {} };
+
+    // 1. Simulasikan disconnect 428 (connectionClosed) -> harus menjadwalkan auto-reconnect
+    const res428 = await bot.handleConnectionUpdate(
+      { connection: 'close', lastDisconnect: { error: { output: { statusCode: 428 } } } },
+      fakeSock,
+      {
+        baseDelayMs: 25,
+        reconnectFn: async () => {
+          reconnectCalls += 1;
+        },
+      }
+    );
+    assert.equal(res428.action, 'scheduled_reconnect');
+    assert.equal(res428.statusCode, 428);
+    assert.equal(bot.status, 'connecting');
+
+    // Event close kedua saat timer masih menunggu -> tidak boleh menjadwalkan timer ganda
+    const resDup = await bot.handleConnectionUpdate(
+      { connection: 'close', lastDisconnect: { error: { output: { statusCode: 408 } } } },
+      undefined,
+      {
+        baseDelayMs: 25,
+        reconnectFn: async () => {
+          reconnectCalls += 1;
+        },
+      }
+    );
+    assert.equal(resDup.action, 'already_scheduled');
+
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(reconnectCalls, 1);
+
+    // 2. Backoff & reset saat connection === 'open'
+    const resOpen = await bot.handleConnectionUpdate({ connection: 'open' }, fakeSock);
+    assert.equal(resOpen.action, 'open');
+    assert.equal(bot.status, 'connected');
+
+    // Setelah open, disconnect berikutnya mulai lagi dari percobaan #1 (baseDelayMs = 25)
+    const resAfterOpen = await bot.handleConnectionUpdate(
+      { connection: 'close', lastDisconnect: { error: { output: { statusCode: 428 } } } },
+      undefined,
+      {
+        baseDelayMs: 25,
+        reconnectFn: async () => {
+          reconnectCalls += 1;
+        },
+      }
+    );
+    assert.equal(resAfterOpen.action, 'scheduled_reconnect');
+    assert.equal(resAfterOpen.delayMs, 25);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(reconnectCalls, 2);
+
+    // 3. Disconnect 440 (connectionReplaced) -> TIDAK boleh auto-reconnect, sesi tetap aman
+    const res440 = await bot.handleConnectionUpdate(
+      { connection: 'close', lastDisconnect: { error: { output: { statusCode: 440 } } } },
+      undefined,
+      {
+        baseDelayMs: 25,
+        reconnectFn: async () => {
+          reconnectCalls += 1;
+        },
+      }
+    );
+    assert.equal(res440.action, 'connection_replaced');
+    assert.equal(bot.status, 'closed');
+    assert.equal(fs.existsSync(path.join(bot.sessionDir, 'creds.json')), true);
+
+    // 4. Manual stop -> mencegah auto-reconnect pada disconnect 428 berikutnya
+    await bot.stop();
+    const resStopped = await bot.handleConnectionUpdate(
+      { connection: 'close', lastDisconnect: { error: { output: { statusCode: 428 } } } },
+      undefined,
+      {
+        baseDelayMs: 25,
+        reconnectFn: async () => {
+          reconnectCalls += 1;
+        },
+      }
+    );
+    assert.equal(resStopped.action, 'manual_stop');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(reconnectCalls, 2);
+
+    // 5. Disconnect 401 (loggedOut) -> hapus sesi & set bot_auto_reconnect = '0'
+    setBotSetting(tenant.tenant_id, 'bot_auto_reconnect', '1');
+    await bot.handleConnectionUpdate({ connection: 'open' }, fakeSock);
+    // clear manualStopRequested via start flag simulation
+    (bot as any).manualStopRequested = false;
+    const res401 = await bot.handleConnectionUpdate(
+      { connection: 'close', lastDisconnect: { error: { output: { statusCode: 401 } } } },
+      undefined,
+      {
+        baseDelayMs: 25,
+        reconnectFn: async () => {
+          reconnectCalls += 1;
+        },
+      }
+    );
+    assert.equal(res401.action, 'logged_out');
+    assert.equal(getBotSetting(tenant.tenant_id, 'bot_auto_reconnect'), '0');
+    assert.equal(fs.existsSync(bot.sessionDir), false);
+    assert.equal(reconnectCalls, 2);
+  } finally {
+    process.chdir(prevCwd);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

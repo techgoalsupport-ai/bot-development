@@ -76,6 +76,9 @@ export class BotManager {
   public sock: any = null;
   public config: CommandsConfig = DEFAULT_CONFIG;
   private manualStopRequested: boolean = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts: number = 0;
+  private isReconnecting: boolean = false;
 
   constructor(tenantId: string = 't_wanzt') {
     this.tenantId = tenantId;
@@ -294,6 +297,7 @@ export class BotManager {
       throw guardError;
     }
 
+    this.clearReconnectTimer();
     this.manualStopRequested = false;
     this.phoneNumber = cleanPhone;
     if (codeToUse && codeToUse.length === 8 && !/[^A-Z0-9]/.test(codeToUse)) {
@@ -308,9 +312,7 @@ export class BotManager {
     this.status = 'connecting';
 
     if (this.sock) {
-      try {
-        await this.sock.end(undefined);
-      } catch {}
+      await this.detachAndCloseSocket(this.sock);
       this.sock = null;
     }
 
@@ -385,7 +387,8 @@ export class BotManager {
         },
       });
 
-      (this.sock as any).tenantId = this.tenantId;
+      const activeSock = this.sock;
+      (activeSock as any).tenantId = this.tenantId;
 
       // Lacak ID pesan yang dikirim bot secara otomatis agar tidak memicu respon berulang (loop)
       const originalSendMessage = this.sock.sendMessage.bind(this.sock);
@@ -419,58 +422,11 @@ export class BotManager {
 
 
       // Handler Siklus Koneksi
-      this.sock.ev.on('connection.update', async (update: any) => {
-        const { connection, lastDisconnect, qr } = update;
-
-        if (qr && !this.sock.authState.creds.registered) {
-          this.status = 'waiting_code';
+      activeSock.ev.on('connection.update', async (update: any) => {
+        if (this.sock !== activeSock) {
+          return;
         }
-
-        if (connection === 'open') {
-          this.status = 'connected';
-          this.user = this.sock.user;
-          this.pairingCode = '';
-          const connectedPhone = String(this.user?.id || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
-          if (connectedPhone.length >= 9) {
-            this.phoneNumber = connectedPhone;
-            setBotSetting(this.tenantId, 'bot_phone_number', connectedPhone);
-          }
-          if (!this.manualStopRequested) {
-            setBotSetting(this.tenantId, 'bot_auto_reconnect', '1');
-          }
-          this.addLog('success', `🎉 Bot BERHASIL TERHUBUNG ke WhatsApp! Akun: ${this.user?.name || this.phoneNumber}`);
-        } else if (connection === 'close') {
-          if (this.manualStopRequested) {
-            this.status = 'idle';
-            return;
-          }
-          const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
-          const isRestartRequired = statusCode === DisconnectReason.restartRequired; // 515
-          const isLoggedOut = statusCode === DisconnectReason.loggedOut;
-
-          if (isRestartRequired) {
-            this.addLog('info', 'Status restartRequired (515) terdeteksi pasca-pairing, menghubungkan kembali otomatis...');
-            setTimeout(async () => {
-              if (this.manualStopRequested) return;
-              await this.start(this.phoneNumber, this.customCode, true).catch((e) => {
-                this.addLog('error', `Gagal auto-reconnect: ${e?.message || e}`);
-              });
-            }, 1500);
-            return;
-          }
-
-          if (isLoggedOut) {
-            this.status = 'closed';
-            setBotSetting(this.tenantId, 'bot_auto_reconnect', '0');
-            this.addLog('error', 'Sesi telah dikeluarkan (logged out) oleh WhatsApp. Sesi otomatis dibersihkan.');
-            if (fs.existsSync(this.sessionDir)) {
-              fs.rmSync(this.sessionDir, { recursive: true, force: true });
-            }
-          } else {
-            this.status = 'closed';
-            this.addLog('warning', `Koneksi tertutup. Kode status: ${statusCode || 'unknown'}`);
-          }
-        }
+        await this.handleConnectionUpdate(update, activeSock);
       });
 
       // Handler Pesan Masuk didelegasikan ke messageDispatcher dalam konteks tenant
@@ -526,19 +482,199 @@ export class BotManager {
     }
   }
 
+  private clearReconnectTimer() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private async detachAndCloseSocket(sockRef: any) {
+    if (!sockRef) return;
+    try {
+      if (sockRef.ev) {
+        sockRef.ev.removeAllListeners('connection.update');
+        sockRef.ev.removeAllListeners('messages.upsert');
+        sockRef.ev.removeAllListeners('creds.update');
+      }
+      await sockRef.end(undefined);
+    } catch {}
+  }
+
+  /**
+   * Menangani event connection.update termasuk auto-reconnect aman untuk kode putus sementara
+   * seperti 428 (connectionClosed), 408 (connectionLost/timedOut), 503, 500, dan 515 (restartRequired).
+   */
+  async handleConnectionUpdate(
+    update: any,
+    sockRef: any = this.sock,
+    options?: {
+      baseDelayMs?: number;
+      reconnectFn?: () => Promise<any>;
+    }
+  ): Promise<{ action: string; delayMs?: number; statusCode?: number }> {
+    const { connection, lastDisconnect, qr } = update || {};
+
+    if (qr && !sockRef?.authState?.creds?.registered) {
+      this.status = 'waiting_code';
+    }
+
+    if (connection === 'open') {
+      this.clearReconnectTimer();
+      this.reconnectAttempts = 0;
+      this.isReconnecting = false;
+      this.status = 'connected';
+      this.user = sockRef?.user || this.user;
+      this.pairingCode = '';
+      const connectedPhone = String(this.user?.id || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+      if (connectedPhone.length >= 9) {
+        this.phoneNumber = connectedPhone;
+        setBotSetting(this.tenantId, 'bot_phone_number', connectedPhone);
+      }
+      if (!this.manualStopRequested) {
+        setBotSetting(this.tenantId, 'bot_auto_reconnect', '1');
+      }
+      this.addLog('success', `🎉 Bot BERHASIL TERHUBUNG ke WhatsApp! Akun: ${this.user?.name || this.phoneNumber}`);
+      return { action: 'open' };
+    }
+
+    if (connection !== 'close') {
+      return { action: 'ignored' };
+    }
+
+    if (sockRef && this.sock === sockRef) {
+      await this.detachAndCloseSocket(sockRef);
+      this.sock = null;
+    }
+
+    if (this.manualStopRequested) {
+      this.clearReconnectTimer();
+      this.isReconnecting = false;
+      this.status = 'idle';
+      return { action: 'manual_stop' };
+    }
+
+    const rawCode =
+      (lastDisconnect?.error as any)?.output?.statusCode ??
+      (lastDisconnect?.error as any)?.statusCode;
+    const statusCode = typeof rawCode === 'number' ? rawCode : Number(rawCode) || undefined;
+
+    if (statusCode === DisconnectReason.loggedOut) {
+      this.clearReconnectTimer();
+      this.isReconnecting = false;
+      this.reconnectAttempts = 0;
+      this.status = 'closed';
+      setBotSetting(this.tenantId, 'bot_auto_reconnect', '0');
+      this.addLog('error', 'Sesi telah dikeluarkan (logged out) oleh WhatsApp. Sesi otomatis dibersihkan.');
+      if (fs.existsSync(this.sessionDir)) {
+        fs.rmSync(this.sessionDir, { recursive: true, force: true });
+      }
+      return { action: 'logged_out', statusCode };
+    }
+
+    if (statusCode === DisconnectReason.connectionReplaced) {
+      this.clearReconnectTimer();
+      this.isReconnecting = false;
+      this.status = 'closed';
+      this.addLog(
+        'warning',
+        'Koneksi WhatsApp digantikan oleh sesi lain (Kode status: 440). Auto-reconnect dihentikan untuk mencegah konflik sesi.'
+      );
+      return { action: 'connection_replaced', statusCode };
+    }
+
+    if (
+      statusCode === DisconnectReason.forbidden ||
+      statusCode === DisconnectReason.multideviceMismatch
+    ) {
+      this.clearReconnectTimer();
+      this.isReconnecting = false;
+      this.status = 'closed';
+      this.addLog(
+        'error',
+        `Koneksi ditolak oleh WhatsApp (Kode status: ${statusCode}). Silakan periksa akun atau tautkan ulang.`
+      );
+      return { action: 'non_recoverable', statusCode };
+    }
+
+    const isRestartRequired = statusCode === DisconnectReason.restartRequired; // 515
+    const savedSession = this.readSavedSessionInfo();
+    const autoReconnectDisabled = getBotSetting(this.tenantId, 'bot_auto_reconnect') === '0';
+
+    if (!isRestartRequired && (!savedSession.isRegistered || autoReconnectDisabled)) {
+      this.status = 'closed';
+      this.addLog('warning', `Koneksi tertutup. Kode status: ${statusCode || 'unknown'}`);
+      return { action: 'skipped_unregistered_or_disabled', statusCode };
+    }
+
+    if (this.reconnectTimer || this.isReconnecting) {
+      return { action: 'already_scheduled', statusCode };
+    }
+
+    const baseDelay = options?.baseDelayMs ?? 3000;
+    const delayMs = isRestartRequired
+      ? Math.min(1500, baseDelay)
+      : Math.min(60_000, baseDelay * Math.pow(2, Math.min(this.reconnectAttempts, 4)));
+
+    this.reconnectAttempts += 1;
+    this.status = 'connecting';
+
+    if (isRestartRequired) {
+      this.addLog('info', 'Status restartRequired (515) terdeteksi pasca-pairing, menghubungkan kembali otomatis...');
+    } else {
+      const waitSec = Math.max(1, Math.round(delayMs / 1000));
+      this.addLog(
+        'warning',
+        `Koneksi tertutup (Kode status: ${statusCode || 'unknown'}). Menghubungkan kembali otomatis dalam ${waitSec} detik (percobaan #${this.reconnectAttempts})...`
+      );
+    }
+
+    const runReconnect =
+      options?.reconnectFn ||
+      (() => runWithTenant(this.tenantId, () => this.start(this.phoneNumber, this.customCode, true)));
+
+    this.reconnectTimer = setTimeout(async () => {
+      this.reconnectTimer = null;
+      if (this.manualStopRequested) return;
+
+      this.isReconnecting = true;
+      try {
+        await runReconnect();
+      } catch (e: any) {
+        const msg = String(e?.message || e || 'Unknown error');
+        this.addLog('error', `Gagal auto-reconnect: ${msg}`);
+        const isTenantBlocked =
+          msg.includes('suspended') ||
+          msg.includes('kedaluwarsa') ||
+          msg.includes('expired');
+
+        if (!isTenantBlocked && !this.manualStopRequested) {
+          this.isReconnecting = false;
+          await this.handleConnectionUpdate(
+            { connection: 'close', lastDisconnect: { error: { output: { statusCode: statusCode || 428 } } } },
+            undefined,
+            options
+          );
+          return;
+        }
+        this.status = 'closed';
+      } finally {
+        this.isReconnecting = false;
+      }
+    }, delayMs);
+
+    return { action: 'scheduled_reconnect', delayMs, statusCode };
+  }
+
   async stop() {
     this.manualStopRequested = true;
+    this.clearReconnectTimer();
+    this.isReconnecting = false;
+    this.reconnectAttempts = 0;
     setBotSetting(this.tenantId, 'bot_auto_reconnect', '0');
 
     if (this.sock) {
-      try {
-        if (this.sock.ev) {
-          this.sock.ev.removeAllListeners('connection.update');
-          this.sock.ev.removeAllListeners('messages.upsert');
-          this.sock.ev.removeAllListeners('creds.update');
-        }
-        await this.sock.end(undefined);
-      } catch {}
+      await this.detachAndCloseSocket(this.sock);
       this.sock = null;
     }
     this.status = 'idle';
@@ -552,16 +688,12 @@ export class BotManager {
       throw new Error('Sesi WhatsApp belum terdaftar. Silakan tautkan nomor terlebih dahulu.');
     }
 
+    this.clearReconnectTimer();
+    this.isReconnecting = false;
+    this.reconnectAttempts = 0;
     this.manualStopRequested = true;
     if (this.sock) {
-      try {
-        if (this.sock.ev) {
-          this.sock.ev.removeAllListeners('connection.update');
-          this.sock.ev.removeAllListeners('messages.upsert');
-          this.sock.ev.removeAllListeners('creds.update');
-        }
-        await this.sock.end(undefined);
-      } catch {}
+      await this.detachAndCloseSocket(this.sock);
       this.sock = null;
     }
 
@@ -575,20 +707,16 @@ export class BotManager {
     const clearSession = options?.clearSession ?? true;
     const reason = options?.reason ?? 'suspended';
     this.manualStopRequested = true;
+    this.clearReconnectTimer();
+    this.isReconnecting = false;
+    this.reconnectAttempts = 0;
 
     if (clearSession) {
       setBotSetting(this.tenantId, 'bot_auto_reconnect', '0');
     }
 
     if (this.sock) {
-      try {
-        if (this.sock.ev) {
-          this.sock.ev.removeAllListeners('connection.update');
-          this.sock.ev.removeAllListeners('messages.upsert');
-          this.sock.ev.removeAllListeners('creds.update');
-        }
-        await this.sock.end(undefined);
-      } catch {}
+      await this.detachAndCloseSocket(this.sock);
       this.sock = null;
     }
 
@@ -621,6 +749,9 @@ export class BotManager {
 
   async reset() {
     await this.stop();
+    this.clearReconnectTimer();
+    this.isReconnecting = false;
+    this.reconnectAttempts = 0;
     setBotSetting(this.tenantId, 'bot_auto_reconnect', '0');
     setBotSetting(this.tenantId, 'bot_phone_number', '');
     if (fs.existsSync(this.sessionDir)) {
